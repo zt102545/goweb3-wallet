@@ -147,3 +147,42 @@ func (c *Client) SendTransaction(ctx context.Context, tx *types.Transaction) err
 func (c *Client) TransactionReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error) {
 	return c.raw.TransactionReceipt(ctx, txHash)
 }
+
+// SuggestGasPrice 查询节点建议的 legacy gas 价格。
+//
+// Web3 知识点：节点怎么"建议" gas 价格？
+// ---------------------------------------------------------------------------
+// 节点会监控最近若干区块的 gas 价格分布，给出一个"现在这个价格比较合理"的
+// 建议值。这是 legacy 交易的费用来源（对应 JSON-RPC 的 eth_gasPrice）。
+// EIP-1559 时代更多用 SuggestGasTipCap（见下一个方法）。
+func (c *Client) SuggestGasPrice(ctx context.Context) (*big.Int, error) {
+	return c.raw.SuggestGasPrice(ctx)
+}
+
+// SuggestGasTipCap 查询节点建议的 EIP-1559 优先费（小费）。
+//
+// Web3 知识点：优先费（priority fee / tip）是什么？
+// ---------------------------------------------------------------------------
+// EIP-1559 里，你给矿工的"小费"越高，矿工越愿意优先打包你的交易。
+// 这个方法（对应 eth_maxPriorityFeePerGas）返回节点建议的小费值。
+// 在本地 Anvil 上，这个值通常是 1 gwei 或更低。
+func (c *Client) SuggestGasTipCap(ctx context.Context) (*big.Int, error) {
+	return c.raw.SuggestGasTipCap(ctx)
+}
+
+// HeaderByNumber 查询指定区块的区块头，并返回该区块的 BaseFee。
+//
+// Web3 知识点：BaseFee 是什么？
+// ---------------------------------------------------------------------------
+// EIP-1559 引入的"基础费"，由协议根据网络拥堵程度自动调节（每块最多±12.5%）。
+// 每个区块头里都记录了本块的 BaseFee。这部分费用会被"销毁"（burn），
+// 而不是给矿工——这是 EIP-1559 和 legacy 最大的区别之一。
+//
+// 计算一笔 EIP-1559 交易的实际费用时，需要知道当前区块的 BaseFee。
+func (c *Client) HeaderByNumber(ctx context.Context, number *big.Int) (*big.Int, error) {
+	header, err := c.raw.HeaderByNumber(ctx, number)
+	if err != nil {
+		return nil, err
+	}
+	return header.BaseFee, nil
+}

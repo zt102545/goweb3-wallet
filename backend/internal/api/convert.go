@@ -47,3 +47,17 @@ func etherToWei(ethStr string) (*big.Int, error) {
 	weiFloat.Int(wei)
 	return wei, nil
 }
+
+// weiToGwei 把 wei 转成 gwei（字符串，用于展示 gas 价格）。
+//
+// Web3 知识点：gwei 是什么？
+// ---------------------------------------------------------------------------
+// gas 价格通常用 gwei 表示，因为 wei 太小（1 gwei = 10^9 wei）。
+// 说"gas 是 20 gwei"，实际就是 20 × 10^9 wei。
+// 人们说 gas 价格时习惯用 gwei，就像说"油价 8 块"而不是"800 分"。
+func weiToGwei(wei *big.Int) string {
+	// 除以 10^9
+	divisor := new(big.Int).Exp(big.NewInt(10), big.NewInt(9), nil)
+	gwei := new(big.Int).Div(wei, divisor)
+	return gwei.String()
+}

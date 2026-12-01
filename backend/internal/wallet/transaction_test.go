@@ -13,9 +13,9 @@ import (
 // mockChain 是一个 ChainClient 接口的测试替身（mock）。
 // 不连真实节点，用于验证交易构造/签名逻辑是否正确。
 type mockChain struct {
-	nonce    uint64
-	sentTx   *types.Transaction // 记录"广播"出去的交易，用于断言
-	receipt  *types.Receipt
+	nonce   uint64
+	sentTx  *types.Transaction // 记录"广播"出去的交易，用于断言
+	receipt *types.Receipt
 }
 
 func (m *mockChain) PendingNonceAt(ctx context.Context, addr common.Address) (uint64, error) {
@@ -31,7 +31,19 @@ func (m *mockChain) TransactionReceipt(ctx context.Context, txHash common.Hash) 
 	return m.receipt, nil
 }
 
-// TestTransfer 验证转账交易能被正确构造、签名、广播。
+func (m *mockChain) SuggestGasPrice(ctx context.Context) (*big.Int, error) {
+	return big.NewInt(1_000_000_000), nil
+}
+
+func (m *mockChain) SuggestGasTipCap(ctx context.Context) (*big.Int, error) {
+	return big.NewInt(1_000_000_000), nil
+}
+
+func (m *mockChain) HeaderByNumber(ctx context.Context, number *big.Int) (*big.Int, error) {
+	return big.NewInt(1_000_000_000), nil
+}
+
+// TestTransfer 验证转账交易能被正确构造、签名、广播（EIP-1559）。
 func TestTransfer(t *testing.T) {
 	mock := &mockChain{nonce: 5, receipt: &types.Receipt{Status: 1, GasUsed: 21000}}
 
@@ -43,7 +55,8 @@ func TestTransfer(t *testing.T) {
 	to := common.HexToAddress("0x70997970C51812dc3A010C7d01b50e0d17dc79C8")
 	value := big.NewInt(1_000_000_000_000_000_000) // 1 ETH
 
-	txHash, err := tm.Transfer(context.Background(), priv, to, value, big.NewInt(1_000_000_000), 21000)
+	// EIP-1559：maxFee = 2 gwei，tip = 1 gwei
+	txHash, err := tm.Transfer(context.Background(), priv, to, value, big.NewInt(2_000_000_000), big.NewInt(1_000_000_000), 21000)
 	if err != nil {
 		t.Fatalf("转账失败: %v", err)
 	}
@@ -71,6 +84,11 @@ func TestTransfer(t *testing.T) {
 		t.Errorf("交易哈希为空")
 	}
 
+	// 断言这是 EIP-1559 动态费用交易（Type == 2）
+	if mock.sentTx.Type() != types.DynamicFeeTxType {
+		t.Errorf("期望 EIP-1559 交易类型(2)，实际 %d", mock.sentTx.Type())
+	}
+
 	_ = from
 }
 
@@ -85,13 +103,13 @@ func TestTransfer_SignatureRecoverable(t *testing.T) {
 	tm := NewTransactionManager(mock, big.NewInt(31337))
 	to := common.HexToAddress("0x70997970C51812dc3A010C7d01b50e0d17dc79C8")
 
-	_, err := tm.Transfer(context.Background(), priv, to, big.NewInt(1000), big.NewInt(1_000_000_000), 21000)
+	_, err := tm.Transfer(context.Background(), priv, to, big.NewInt(1000), big.NewInt(2_000_000_000), big.NewInt(1_000_000_000), 21000)
 	if err != nil {
 		t.Fatalf("转账失败: %v", err)
 	}
 
-	// 从广播出去的交易里恢复发送者地址
-	signer := types.NewEIP155Signer(big.NewInt(31337))
+	// 从广播出去的交易里恢复发送者地址（EIP-1559 用 London signer）
+	signer := types.NewLondonSigner(big.NewInt(31337))
 	recoveredFrom, err := types.Sender(signer, mock.sentTx)
 	if err != nil {
 		t.Fatalf("从交易恢复发送者失败: %v", err)
@@ -102,7 +120,7 @@ func TestTransfer_SignatureRecoverable(t *testing.T) {
 	}
 }
 
-// TestTransfer_ChainIDProtection 验证 chainID 被正确签进交易（EIP-155 防重放）。
+// TestTransfer_ChainIDProtection 验证 chainID 被正确签进交易（防重放）。
 func TestTransfer_ChainIDProtection(t *testing.T) {
 	mock := &mockChain{nonce: 0, receipt: &types.Receipt{Status: 1}}
 	priv, _ := crypto.GenerateKey()
@@ -110,13 +128,13 @@ func TestTransfer_ChainIDProtection(t *testing.T) {
 
 	chainID := big.NewInt(31337)
 	tm := NewTransactionManager(mock, chainID)
-	_, err := tm.Transfer(context.Background(), priv, to, big.NewInt(1000), big.NewInt(1_000_000_000), 21000)
+	_, err := tm.Transfer(context.Background(), priv, to, big.NewInt(1000), big.NewInt(2_000_000_000), big.NewInt(1_000_000_000), 21000)
 	if err != nil {
 		t.Fatalf("转账失败: %v", err)
 	}
 
 	// 用错误的 chainID 去恢复发送者，应该失败（说明 chainID 确实被签进去了）
-	wrongSigner := types.NewEIP155Signer(big.NewInt(1)) // 主网 chainID
+	wrongSigner := types.NewLondonSigner(big.NewInt(1)) // 主网 chainID
 	if _, err := types.Sender(wrongSigner, mock.sentTx); err == nil {
 		t.Errorf("用错误 chainID 竟然能恢复发送者，说明 chainID 未参与签名")
 	}

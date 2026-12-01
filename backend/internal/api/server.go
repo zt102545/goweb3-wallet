@@ -37,16 +37,19 @@ func (s *Server) Router() *gin.Engine {
 	r.GET("/api/chain/info", s.chainInfo)
 
 	// 阶段 1：钱包派生相关接口
-	r.POST("/api/wallet/generate", s.generateWallet)     // 生成新钱包（新助记词）
-	r.POST("/api/wallet/derive", s.deriveFromMnemonic)   // 从助记词派生地址
+	r.POST("/api/wallet/generate", s.generateWallet)   // 生成新钱包（新助记词）
+	r.POST("/api/wallet/derive", s.deriveFromMnemonic) // 从助记词派生地址
 
 	// 阶段 2：签名相关接口
-	r.POST("/api/wallet/sign", s.signMessage)            // 用助记词派生的私钥签名
-	r.POST("/api/wallet/verify", s.verifyMessage)        // 验签
+	r.POST("/api/wallet/sign", s.signMessage)     // 用助记词派生的私钥签名
+	r.POST("/api/wallet/verify", s.verifyMessage) // 验签
 
 	// 阶段 3：交易广播相关接口
-	r.GET("/api/chain/balance", s.balance)               // 查余额
-	r.POST("/api/wallet/transfer", s.transfer)           // 发起 ETH 转账
+	r.GET("/api/chain/balance", s.balance)     // 查余额
+	r.POST("/api/wallet/transfer", s.transfer) // 发起 ETH 转账
+
+	// 阶段 4：gas 费用查询接口
+	r.GET("/api/chain/gas", s.gasInfo) // 查建议的 gas 费用
 
 	return r
 }
@@ -70,9 +73,9 @@ func (s *Server) chainInfo(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"chain_id":   chainID.String(),
-		"block_num":  blockNum.String(),
-		"connected":  true,
+		"chain_id":  chainID.String(),
+		"block_num": blockNum.String(),
+		"connected": true,
 	})
 }
 
@@ -241,11 +244,48 @@ func (s *Server) balance(c *gin.Context) {
 	})
 }
 
+// gasInfo 查询节点建议的 gas 费用（EIP-1559 模型）。
+// GET /api/chain/gas
+//
+// Web3 知识点：这个接口让你直观看到"节点建议现在付多少 gas"。
+// 发交易时，就是拿这些建议值去构造 EIP-1559 交易的。
+func (s *Server) gasInfo(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	// 建议的优先费（小费）
+	tip, err := s.chain.SuggestGasTipCap(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询建议小费失败: " + err.Error()})
+		return
+	}
+
+	// legacy 建议价格（对比用）
+	legacyPrice, err := s.chain.SuggestGasPrice(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询建议价格失败: " + err.Error()})
+		return
+	}
+
+	// 当前区块的 baseFee
+	baseFee, err := s.chain.HeaderByNumber(ctx, nil)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 baseFee 失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"max_priority_fee_per_gas_wei":  tip.String(),           // 建议小费（wei）
+		"max_priority_fee_per_gas_gwei": weiToGwei(tip),         // 换算成 gwei
+		"base_fee_gwei":                 weiToGwei(baseFee),     // 当前基础费
+		"legacy_gas_price_gwei":         weiToGwei(legacyPrice), // legacy 建议价（对比）
+	})
+}
+
 // transferRequest 转账接口的请求体。
 type transferRequest struct {
-	Mnemonic string `json:"mnemonic" binding:"required"` // 付款方助记词
-	Index    uint32 `json:"index"`                       // 付款方账户索引，默认 0
-	To       string `json:"to" binding:"required"`       // 收款地址
+	Mnemonic  string `json:"mnemonic" binding:"required"`   // 付款方助记词
+	Index     uint32 `json:"index"`                         // 付款方账户索引，默认 0
+	To        string `json:"to" binding:"required"`         // 收款地址
 	AmountEth string `json:"amount_eth" binding:"required"` // 转账金额（单位 ETH）
 }
 
@@ -302,11 +342,11 @@ func (s *Server) transfer(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"from":      from.Hex(),
-		"to":        to.Hex(),
+		"from":       from.Hex(),
+		"to":         to.Hex(),
 		"amount_eth": req.AmountEth,
-		"tx_hash":   txHash.Hex(),
-		"status":    receipt.Status,   // 1=成功 0=失败
-		"gas_used":  receipt.GasUsed,  // 实际消耗的 gas
+		"tx_hash":    txHash.Hex(),
+		"status":     receipt.Status,  // 1=成功 0=失败
+		"gas_used":   receipt.GasUsed, // 实际消耗的 gas
 	})
 }
