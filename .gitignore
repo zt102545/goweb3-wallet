@@ -35,3 +35,9 @@ frontend/.vite/
 backend/anvil-data/
 backend/out/
 backend/cache/
+
+# Foundry 编译产物（合约目录）
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/lib/
