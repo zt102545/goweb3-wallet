@@ -4,19 +4,34 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"sync"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/gin-gonic/gin"
 
 	"gowe3-wallet/internal/chain"
+	"gowe3-wallet/internal/contract"
 	"gowe3-wallet/internal/wallet"
 )
+
+// errTokenNotDeployed 表示代币合约尚未部署。
+var errTokenNotDeployed = errors.New("代币合约尚未部署，请先调用 POST /api/token/deploy")
 
 // Server 持有所有依赖，供各个 handler 使用。
 type Server struct {
 	chain *chain.Client
+
+	// 合约相关状态（阶段 6）
+	// 合约地址是"运行时动态确定"的（部署后才知道），所以用锁保护。
+	// 【知识点】这也呼应了阶段 4 讲 nonce 并发时的思路：共享可变状态要加锁。
+	mu           sync.RWMutex
+	tokenAddr    common.Address // 已部署的代币合约地址（零地址表示"未部署"）
+	hasTokenAddr bool           // 是否已经部署过
 }
 
 // NewServer 构造一个 API Server。
@@ -27,6 +42,20 @@ func NewServer(c *chain.Client) *Server {
 // Router 注册所有路由并返回 gin 引擎。
 func (s *Server) Router() *gin.Engine {
 	r := gin.Default()
+
+	// CORS 中间件：允许前端（Vite 5173 端口）跨域访问。
+	// 【知识点】前后端分离时，前端 Origin 和后端端口不同，浏览器会拦截
+	// 跨域请求，所以后端要返回 Access-Control-Allow-Origin 头放行。
+	r.Use(func(c *gin.Context) {
+		c.Header("Access-Control-Allow-Origin", "*")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	})
 
 	// 健康检查：确认后端服务本身活着。
 	r.GET("/health", func(c *gin.Context) {
@@ -50,6 +79,12 @@ func (s *Server) Router() *gin.Engine {
 
 	// 阶段 4：gas 费用查询接口
 	r.GET("/api/chain/gas", s.gasInfo) // 查建议的 gas 费用
+
+	// 阶段 6：代币合约相关接口
+	r.POST("/api/token/deploy", s.deployToken)     // 部署 ERC-20 代币合约
+	r.GET("/api/token/info", s.tokenInfo)          // 查代币元信息 + 总供应量
+	r.GET("/api/token/balance", s.tokenBalance)    // 查某地址的代币余额
+	r.POST("/api/token/transfer", s.tokenTransfer) // 发起代币转账
 
 	return r
 }
@@ -349,4 +384,217 @@ func (s *Server) transfer(c *gin.Context) {
 		"status":     receipt.Status,  // 1=成功 0=失败
 		"gas_used":   receipt.GasUsed, // 实际消耗的 gas
 	})
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 6：代币合约相关 handler
+// ---------------------------------------------------------------------------
+
+// tokenService 返回绑定当前合约地址的合约服务。
+// 若尚未部署合约，返回错误。
+func (s *Server) tokenService() (*contract.Service, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.hasTokenAddr {
+		return nil, errTokenNotDeployed
+	}
+	return contract.NewService(s.chain, s.tokenAddr), nil
+}
+
+// deployTokenRequest 部署合约的请求体。
+type deployTokenRequest struct {
+	Name          string `json:"name" binding:"required"`           // 代币名称
+	Symbol        string `json:"symbol" binding:"required"`         // 代币符号
+	Decimals      uint8  `json:"decimals"`                          // 精度，默认 18
+	InitialSupply string `json:"initial_supply" binding:"required"` // 初始供应量（单位：个代币，如 "100"）
+	PrivateKeyHex string `json:"private_key" binding:"required"`    // 部署者私钥（十六进制）
+}
+
+// deployToken 部署一个全新的 ERC-20 代币合约到链上。
+// POST /api/token/deploy
+//
+// Web3 知识点：这个接口让你看到"用 Go 部署合约"的完整过程。
+// 部署完成后，合约地址会被记录下来，后续 token 接口都基于这个地址操作。
+func (s *Server) deployToken(c *gin.Context) {
+	var req deployTokenRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误: " + err.Error()})
+		return
+	}
+
+	// 默认精度 18
+	if req.Decimals == 0 {
+		req.Decimals = 18
+	}
+
+	// 把"个代币"换算成 wei 精度（乘 10^decimals）
+	initialSupply, err := tokenAmountToWei(req.InitialSupply, req.Decimals)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "初始供应量格式错误: " + err.Error()})
+		return
+	}
+
+	// 部署合约
+	ctx := c.Request.Context()
+	addr, err := contract.Deploy(ctx, s.chain, req.Name, req.Symbol, req.Decimals, initialSupply, req.PrivateKeyHex)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "部署合约失败: " + err.Error()})
+		return
+	}
+
+	// 记录合约地址（后续接口基于它操作）
+	s.mu.Lock()
+	s.tokenAddr = addr
+	s.hasTokenAddr = true
+	s.mu.Unlock()
+
+	c.JSON(http.StatusOK, gin.H{
+		"contract_address": addr.Hex(),
+		"name":             req.Name,
+		"symbol":           req.Symbol,
+		"decimals":         req.Decimals,
+		"initial_supply":   req.InitialSupply,
+	})
+}
+
+// tokenInfo 查询代币元信息（名称/符号/精度）和总供应量。
+// GET /api/token/info
+func (s *Server) tokenInfo(c *gin.Context) {
+	svc, err := s.tokenService()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	ctx := c.Request.Context()
+	total, err := svc.TotalSupply(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询总供应量失败: " + err.Error()})
+		return
+	}
+
+	// 元信息（name/symbol/decimals）通过合约的 view 函数读取
+	name, symbol, decimals, err := s.tokenMeta(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"name":             name,
+		"symbol":           symbol,
+		"decimals":         decimals,
+		"total_supply_wei": total.String(),
+	})
+}
+
+// tokenBalance 查询某地址的代币余额。
+// GET /api/token/balance?address=0x...
+func (s *Server) tokenBalance(c *gin.Context) {
+	svc, err := s.tokenService()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	addrStr := c.Query("address")
+	if addrStr == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 address 参数"})
+		return
+	}
+
+	addr := common.HexToAddress(addrStr)
+	balance, err := svc.BalanceOf(c.Request.Context(), addr)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询代币余额失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"address":     addr.Hex(),
+		"balance_wei": balance.String(),
+	})
+}
+
+// tokenTransferRequest 代币转账的请求体。
+type tokenTransferRequest struct {
+	PrivateKeyHex string `json:"private_key" binding:"required"` // 付款方私钥
+	To            string `json:"to" binding:"required"`          // 收款地址
+	Amount        string `json:"amount" binding:"required"`      // 转账数量（单位：个代币）
+}
+
+// tokenTransfer 发起一笔代币转账（调用合约的 transfer 函数）。
+// POST /api/token/transfer
+//
+// Web3 知识点：这就是"用 Go 调用合约"的核心——把 transfer 函数调用
+// 编码进一笔交易的 data 字段，签名后广播。abigen 生成的代码帮你隐藏了
+// 编码细节，你只需传普通参数。
+func (s *Server) tokenTransfer(c *gin.Context) {
+	svc, err := s.tokenService()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var req tokenTransferRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误: " + err.Error()})
+		return
+	}
+
+	// 查合约精度，把"个代币"换算成 wei
+	_, _, decimals, err := s.tokenMeta(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	amount, err := tokenAmountToWei(req.Amount, decimals)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "金额格式错误: " + err.Error()})
+		return
+	}
+
+	// 调用合约 transfer
+	ctx := c.Request.Context()
+	to := common.HexToAddress(req.To)
+	txHash, err := svc.Transfer(ctx, req.PrivateKeyHex, to, amount)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "代币转账失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"to":      to.Hex(),
+		"amount":  req.Amount,
+		"tx_hash": txHash.Hex(),
+	})
+}
+
+// tokenMeta 读取代币合约的 name/symbol/decimals 三个元信息。
+// 这需要直接访问 abigen 生成的绑定对象，所以单独抽一个辅助函数。
+func (s *Server) tokenMeta(ctx context.Context) (name, symbol string, decimals uint8, err error) {
+	svc, err := s.tokenService()
+	if err != nil {
+		return "", "", 0, err
+	}
+
+	instance, err := svc.NewTokenInstance()
+	if err != nil {
+		return "", "", 0, err
+	}
+
+	name, err = instance.Name(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return "", "", 0, err
+	}
+	symbol, err = instance.Symbol(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return "", "", 0, err
+	}
+	decimals, err = instance.Decimals(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return "", "", 0, err
+	}
+	return name, symbol, decimals, nil
 }

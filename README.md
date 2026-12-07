@@ -20,12 +20,12 @@
 | 阶段 | 主题 | 状态 |
 |---|---|---|
 | 0 | 项目脚手架 + 连节点查区块号 | ✅ 完成 |
-| 1 | HD 钱包：助记词 → 派生地址 | 待开发 |
-| 2 | 签名：私钥/地址/签名的密码学 | 待开发 |
-| 3 | 交易广播：构造/签名/发送转账 | 待开发 |
-| 4 | nonce + gas 管理（企业级精髓） | 待开发 |
-| 5 | ERC-20 合约（Solidity）部署 | 待开发 |
-| 6 | Go 调用合约 + React 前端整合 | 待开发 |
+| 1 | HD 钱包：助记词 → 派生地址 | ✅ 完成 |
+| 2 | 签名：私钥/地址/签名的密码学 | ✅ 完成 |
+| 3 | 交易广播：构造/签名/发送转账 | ✅ 完成 |
+| 4 | nonce + gas 管理（企业级精髓） | ✅ 完成 |
+| 5 | ERC-20 合约（Solidity）部署 | ✅ 完成 |
+| 6 | Go 调用合约 + React 前端整合 | ✅ 完成 |
 
 每阶段的详细讲解见 `docs/` 目录。
 
@@ -35,6 +35,7 @@
 
 - Go 1.22+
 - Foundry（含 anvil、forge）：`curl -L https://foundry.paradigm.xyz | bash && foundryup`
+- Node.js 18+（前端）
 
 ### 启动
 
@@ -45,6 +46,10 @@ anvil
 # 终端 2：起后端
 cd backend
 go run ./cmd/server
+
+# 终端 3：起前端（可选，需先 cd frontend && npm install）
+cd frontend
+npm run dev
 ```
 
 验证：
@@ -52,6 +57,8 @@ go run ./cmd/server
 ```bash
 curl http://localhost:8080/api/chain/info
 ```
+
+浏览器打开 `http://localhost:5173` 即可在界面上部署合约、查余额、转账。
 
 ## 参考项目
 

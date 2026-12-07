@@ -41,3 +41,7 @@ contracts/out/
 contracts/cache/
 contracts/broadcast/
 contracts/lib/
+
+# abigen 中间产物（ABI/字节码，由编译产物提取，可随时重新生成）
+contracts/*.abi
+contracts/*.bin

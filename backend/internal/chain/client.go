@@ -47,6 +47,18 @@ func (c *Client) Close() {
 	c.raw.Close()
 }
 
+// Raw 暴露底层的 *ethclient.Client。
+//
+// Web3 知识点：为什么需要这个方法？
+// ---------------------------------------------------------------------------
+// abigen 生成的合约绑定代码（阶段 6）需要的参数类型是
+// bind.ContractBackend 接口，而 *ethclient.Client 恰好实现了这个接口。
+// 所以合约调用时需要拿到"原始"的 ethclient，而不是我们的轻封装。
+// 这是 Go 里常见的"封装但要留一个逃生舱口"的做法。
+func (c *Client) Raw() *ethclient.Client {
+	return c.raw
+}
+
 // ChainID 查询当前连接的链 ID。
 //
 // Web3 知识点：ChainID（链 ID）是什么？

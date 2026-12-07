@@ -61,3 +61,26 @@ func weiToGwei(wei *big.Int) string {
 	gwei := new(big.Int).Div(wei, divisor)
 	return gwei.String()
 }
+
+// tokenAmountToWei 把"个代币"（十进制字符串）转成带精度的最小单位整数。
+//
+// Web3 知识点：代币的 decimals（精度）
+// ---------------------------------------------------------------------------
+// ERC-20 代币和 ETH 一样，链上存的是整数（最小单位），用 decimals 决定
+// "几个最小单位 = 1 个代币"。最常见是 decimals=18，即 1 代币 = 10^18 wei。
+//
+// 所以"转 1.5 个代币"在 decimals=18 时，实际链上数字是 1.5 × 10^18。
+// 这个函数就是做这个换算的。
+func tokenAmountToWei(amountStr string, decimals uint8) (*big.Int, error) {
+	f, _, err := big.ParseFloat(amountStr, 10, 256, big.ToNearestEven)
+	if err != nil {
+		return nil, err
+	}
+
+	multiplier := new(big.Float).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil))
+	weiFloat := new(big.Float).Mul(f, multiplier)
+
+	wei := new(big.Int)
+	weiFloat.Int(wei)
+	return wei, nil
+}
